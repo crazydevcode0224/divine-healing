@@ -113,24 +113,22 @@ jobs:
           security find-identity -v -p codesigning "$KEYCHAIN"
 
       # github.run_number increments on every run of this workflow and never
-      # repeats. On tongoltyrone96/divine-healing that counter reached 29
-      # (success 2026-11-18; App Store live version is still 1.0.4). This
-      # fork has never run the workflow, so its counter starts at 1, and
-      # Apple rejects a CFBundleVersion lower than one already uploaded.
-      # 29 + run_number makes the first build here 30, matching pubspec.
-      # Later runs keep climbing. Do not copy this offset back onto a
-      # checkout whose own counter is already past 29: that would skip
-      # ahead by another 29.
+      # repeats, which is the only property TestFlight cares about. This repo's
+      # counter is at 29 (last success 2026-11-18, which uploaded build 29), so
+      # the next run is 30 — already above every uploaded build, and it keeps
+      # climbing. pubspec's number (1.0.7+30) tracks Play; the two stores keep
+      # separate counters. (The fork that authored this change offset by +29
+      # because its own counter started at 1; on this repo that would skip
+      # ahead by another 29, so it is dropped.)
       - name: Compile without signing
         working-directory: divine_healing
         run: |
           # Two passes on purpose: Flutter produces the app and the generated
           # Xcode config, then xcodebuild archives it with credentials Flutter
           # has no way to pass through.
-          IOS_BUILD_NUMBER=$((29 + ${{ github.run_number }}))
-          echo "iOS CFBundleVersion ${IOS_BUILD_NUMBER} (CFBundleShortVersionString comes from pubspec)"
+          echo "iOS CFBundleVersion ${{ github.run_number }} (CFBundleShortVersionString comes from pubspec)"
           flutter build ios --release --no-codesign \
-            --build-number="${IOS_BUILD_NUMBER}" \
+            --build-number=${{ github.run_number }} \
             --dart-define=SUPABASE_URL=$SUPABASE_URL \
             --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY \
             --dart-define=REVENUECAT_IOS_KEY=$REVENUECAT_IOS_KEY
