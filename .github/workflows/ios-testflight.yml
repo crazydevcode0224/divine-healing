@@ -27,9 +27,7 @@
 # allowance is roughly 200 minutes a month — about eight builds. Run it
 # deliberately, which is why there is no push trigger.
 
-
 name: iOS — TestFlight
-
 
 on:
   workflow_dispatch:
@@ -41,13 +39,12 @@ on:
       runner:
         description: GitHub-hosted macOS runner label
         type: choice
-        default: macos-15
+        default: macos-15-intel
         options:
-          - macos-15
           - macos-15-intel
+          - macos-15
           - macos-26-intel
           - macos-latest
-
 
 env:
   FLUTTER_VERSION: 3.47.1
@@ -63,12 +60,10 @@ env:
   # exist for this project.
   REVENUECAT_IOS_KEY: appl_gRucUlyqHaqiupqZssHWhocqSjf
 
-
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 60
-
 
     steps:
       - uses: actions/checkout@v4
@@ -83,10 +78,170 @@ jobs:
           fi
           xcodebuild -version
 
-
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
+      - name: Install packages
+        working-directory: divine_healing
+        run: flutter pub get
+
+      - name: Load the signing material
+        env:
+          P12: ${{ secrets.APPSTORE_DIST_P12 }}
+          P12_PASSWORD: ${{ secrets.APPSTORE_DIST_P12_PASSWORD }}
+          PROFILE: ${{ secrets.APPSTORE_PROFILE }}
+          P8: ${{ secrets.APPSTORE_P8 }}
+          KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
+        run: |
+          # A throwaway keychain, so nothing is left behind on the runner and
+          # the login keychain is never unlocked.
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security import "$RUNNER_TEMP/dist.p12" -k "$KEYCHAIN" \
+            -P "$P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          rm -f "$RUNNER_TEMP/dist.p12"
+
+          # Without this, codesign prompts for permission to use the key and
+          # hangs until the job times out.
+          security set-key-partition-list -S apple-tool:,apple: \
+            -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+
+          # Xcode moved this directory in 16; write both so the profile is
+          # found whichever version the runner image ships.
+          for dir in "$HOME/Library/MobileDevice/Provisioning Profiles" \
+                     "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+            mkdir -p "$dir"
+            echo "$PROFILE" | base64 --decode > "$dir/divine-healing.mobileprovision"
+          done
+
+          # altool looks here by convention. Outside the workspace, so it
+          # cannot be swept up by anything that archives the checkout.
+          mkdir -p ~/.appstoreconnect/private_keys
+          printf '%s' "$P8" > ~/.appstoreconnect/private_keys/AuthKey_$KEY_ID.p8
+          chmod 600 ~/.appstoreconnect/private_keys/*.p8
+
+          security find-identity -v -p codesigning "$KEYCHAIN"
+
+      # github.run_number increments on every run of this workflow and never
+      # repeats. On tongoltyrone96/divine-healing that counter reached 29
+      # (success 2026-11-18; App Store live version is still 1.0.4). This
+      # fork has never run the workflow, so its counter starts at 1, and
+      # Apple rejects a CFBundleVersion lower than one already uploaded.
+      # 29 + run_number makes the first build here 30, matching pubspec.
+      # Later runs keep climbing. Do not copy this offset back onto a
+      # checkout whose own counter is already past 29: that would skip
+      # ahead by another 29.
+      - name: Compile without signing
+        working-directory: divine_healing
+        run: |
+          # Two passes on purpose: Flutter produces the app and the generated
+          # Xcode config, then xcodebuild archives it with credentials Flutter
+          # has no way to pass through.
+          IOS_BUILD_NUMBER=$((29 + ${{ github.run_number }}))
+          echo "iOS CFBundleVersion ${IOS_BUILD_NUMBER} (CFBundleShortVersionString comes from pubspec)"
+          flutter build ios --release --no-codesign \
+            --build-number="${IOS_BUILD_NUMBER}" \
+            --dart-define=SUPABASE_URL=$SUPABASE_URL \
+            --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY \
+            --dart-define=REVENUECAT_IOS_KEY=$REVENUECAT_IOS_KEY
+
+      # initializeApp() only succeeds when this file is inside the bundle.
+      # A plist that sits in the repo but is missing from Copy Bundle
+      # Resources compiles cleanly and then silently sends nothing, because
+      # main() swallows the missing-config error.
+      - name: Check Firebase config is in the iOS bundle
+        working-directory: divine_healing
+        run: |
+          APP="build/ios/iphoneos/Runner.app"
+          test -f "$APP/GoogleService-Info.plist"
+          # PlistBuddy prints booleans as true/false. Accept YES/NO as well,
+          # which is what an older binary plist sometimes shows.
+          is_yes() { case "$1" in true|YES) return 0 ;; *) return 1 ;; esac; }
+          ANALYTICS=$(/usr/libexec/PlistBuddy -c 'Print IS_ANALYTICS_ENABLED' "$APP/GoogleService-Info.plist")
+          is_yes "$ANALYTICS"
+          APP_ID=$(/usr/libexec/PlistBuddy -c 'Print GOOGLE_APP_ID' "$APP/GoogleService-Info.plist")
+          test "$APP_ID" = "1:38106100922:ios:1ee9d059abc22a9c3e7e83"
+          BUNDLE=$(/usr/libexec/PlistBuddy -c 'Print BUNDLE_ID' "$APP/GoogleService-Info.plist")
+          test "$BUNDLE" = "com.divinehealing.app"
+          COLLECT=$(/usr/libexec/PlistBuddy -c 'Print FIREBASE_ANALYTICS_COLLECTION_ENABLED' "$APP/Info.plist")
+          is_yes "$COLLECT"
+          ODCM=$(/usr/libexec/PlistBuddy -c 'Print GOOGLE_ADS_ON_DEVICE_CONVERSION_EVENT_DATA_ENABLED' "$APP/Info.plist")
+          is_yes "$ODCM"
+          FIRST=$(/usr/libexec/PlistBuddy -c 'Print :SKAdNetworkItems:0:SKAdNetworkIdentifier' "$APP/Info.plist")
+          test "$FIRST" = "cstr6suwn9.skadnetwork"
+          # Each entry's value ends in .skadnetwork. The key name does not,
+          # so this counts identifiers rather than depending on PlistBuddy's
+          # dict formatting.
+          COUNT=$(/usr/libexec/PlistBuddy -c 'Print SKAdNetworkItems' "$APP/Info.plist" | grep -c '\.skadnetwork')
+          test "$COUNT" = "50"
+
+      - name: Archive
+        working-directory: divine_healing/ios
+        run: |
+          # The signing settings live in the Runner target's Release
+          # configuration, not here. Passing them on the command line applies
+          # them to every target in the workspace, and CocoaPods and SwiftPM
+          # dependencies reject a provisioning profile outright — the archive
+          # failed with one error per package.
+          #
+          # generic/platform=iOS keeps xcodebuild from resolving the
+          # destination against a connected device, of which a runner has none.
+          xcodebuild archive \
+            -workspace Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/Runner.xcarchive"
+
+      - name: Export the IPA
+        run: |
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>teamID</key><string>${{ secrets.APPSTORE_TEAM_ID }}</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>$BUNDLE_ID</key><string>$PROFILE_NAME</string>
+            </dict>
+            <key>uploadSymbols</key><true/>
+            <key>destination</key><string>export</string>
+          </dict>
+          </plist>
+          PLIST
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/Runner.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/ipa"
+
+      - name: Upload to TestFlight
+        run: |
+          xcrun altool --upload-app \
+            -f "$RUNNER_TEMP"/ipa/*.ipa \
+            -t ios \
+            --apiKey "${{ secrets.APPSTORE_KEY_ID }}" \
+            --apiIssuer "${{ secrets.APPSTORE_ISSUER_ID }}"
+
+      - name: Keep the IPA and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/ipa/*.ipa
+            ${{ runner.temp }}/Runner.xcarchive/Info.plist
+          if-no-files-found: warn
+          retention-days: 14
