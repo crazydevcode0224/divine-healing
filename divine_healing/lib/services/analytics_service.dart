@@ -90,7 +90,9 @@ class AnalyticsService {
           screen: name);
 
   /// The paywall was shown. [source] is the trigger: locked_content,
-  /// first_free_session, later_launch, home, library, and so on.
+  /// first_free_session, later_launch, home, library, welcome, and so on.
+  /// `welcome` is the first free session when it was started from the
+  /// welcome step.
   Future<void> logPaywallView({required String source}) =>
       _event('paywall_view', {'source': source});
 
@@ -106,27 +108,55 @@ class AnalyticsService {
         if (contentType != null) 'content_type': _clip(contentType),
       });
 
+  /// Playback actually started. Logged by the audio handler, which is the
+  /// only place every play passes through — the session screen, the welcome
+  /// step, and the lock-screen controls.
+  ///
+  /// `audio_play` is not a reserved GA4 name. [isPreview] is 1 or 0: GA4
+  /// accepts a number, and a boolean parameter is not a supported type.
+  /// [source] is a short token such as `player` or `welcome`.
   Future<void> logAudioPlay({
     required String contentId,
     required String title,
     required bool isPreview,
+    String source = 'player',
   }) =>
       _event('audio_play', {
         'content_id': _clip(contentId),
         'title': _clip(title),
         'is_preview': isPreview ? 1 : 0,
+        'source': _clip(source),
       });
 
+  /// The loaded session played through to the end. Logged by the audio
+  /// handler, next to the moment the player reports completion.
+  ///
+  /// `session_complete` is not reserved. `session_start` is, which is the
+  /// name that gets dropped. Same parameters as [logAudioPlay].
   Future<void> logSessionComplete({
     required String contentId,
     required String title,
     required bool isPreview,
+    String source = 'player',
   }) =>
       _event('session_complete', {
         'content_id': _clip(contentId),
         'title': _clip(title),
         'is_preview': isPreview ? 1 : 0,
+        'source': _clip(source),
       });
+
+  /// The first-launch welcome step was shown.
+  Future<void> logWelcomeShown() => _event('welcome_shown', <String, Object>{});
+
+  /// The person tapped "Start your free session". [contentId] is the preview
+  /// that will play, when one could be chosen.
+  Future<void> logWelcomeStart({String? contentId}) => _event('welcome_start', {
+        if (contentId != null) 'content_id': _clip(contentId),
+      });
+
+  /// The person left the welcome step for home without starting a session.
+  Future<void> logWelcomeSkip() => _event('welcome_skip', <String, Object>{});
 
   /// [method] is google, apple, email, or password.
   Future<void> logSignInStart({required String method}) =>
@@ -167,6 +197,33 @@ class AnalyticsService {
         'error_code': _clip(errorCode),
         if (productId != null) 'product_id': _clip(productId),
       });
+
+  /// The failed-payment message was shown. [surface] is banner, profile or
+  /// paywall. [reason] is past_due, grace_period or billing_issue.
+  Future<void> logPaymentRecoveryShown({
+    required String surface,
+    required String reason,
+  }) =>
+      _event('payment_recovery_shown', {
+        'surface': _clip(surface),
+        'reason': _clip(reason),
+      });
+
+  /// The person tapped through to the store's payment page, or to support.
+  /// [target] is play, app_store, stripe or support.
+  Future<void> logPaymentRecoveryTapped({
+    required String surface,
+    required String target,
+  }) =>
+      _event('payment_recovery_tapped', {
+        'surface': _clip(surface),
+        'target': _clip(target),
+      });
+
+  /// The paywall's close was interrupted with a reminder of the free trial.
+  /// [logPaywallDismiss] still fires only if they leave.
+  Future<void> logPaywallExitPrompt({required String source}) =>
+      _event('paywall_exit_prompt', {'source': source});
 
   Future<void> _event(
     String name,
