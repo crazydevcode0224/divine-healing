@@ -36,6 +36,15 @@ on:
         description: What changed in this build
         required: false
         default: Internal test build.
+      runner:
+        description: GitHub-hosted macOS runner label
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-26-intel
+          - macos-latest
 
 env:
   FLUTTER_VERSION: 3.47.1
@@ -53,11 +62,21 @@ env:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Ensure Xcode 26+
+        run: |
+          if ! xcodebuild -version | grep -qE "Xcode (26|27)"; then
+            XCODE=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -n 1)
+            if [ -n "$XCODE" ]; then
+              sudo xcode-select -s "$XCODE/Contents/Developer"
+            fi
+          fi
+          xcodebuild -version
 
       - uses: subosito/flutter-action@v2
         with:
